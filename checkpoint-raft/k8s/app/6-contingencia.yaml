@@ -1,0 +1,131 @@
+# Sitio de contingencia: un pod "en otro país", en su propia máquina.
+#
+# Corre la misma imagen que la región principal, pero se llama
+# contingencia@<IP> (NODE_BASENAME). Por el nombre, la app sabe que en cada
+# vuelo este nodo es un miembro que NO vota: recibe todos los cambios, pero no
+# cuenta para el quórum (ver LevantarVuelo.Site y LevantarVuelo.Membership).
+#
+# Si se pierde la región principal, se lo promueve a mano para que siga
+# vendiendo con lo que tenía: sh k8s/contingencia.sh desastre
+# Guía y experimentos: docs/kubernetes.md, sección 6.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: levantar-vuelo-contingencia
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: levantar-vuelo-contingencia
+  minReadySeconds: 10
+  template:
+    metadata:
+      labels:
+        # Otra etiqueta que la región principal: así los Services y el PDB de
+        # la región principal no lo eligen.
+        app: levantar-vuelo-contingencia
+    spec:
+      terminationGracePeriodSeconds: 30
+
+      # Solo en la máquina de contingencia (etiqueta de k8s/kind.yaml)
+      nodeSelector:
+        sitio: contingencia
+
+      containers:
+        - name: app
+          image: levantar-vuelo-raft:dev
+          imagePullPolicy: Never
+          ports:
+            - name: http
+              containerPort: 4000
+          env:
+            - name: MIX_ENV
+              value: prod
+            # +Q y sin espera activa (busy wait): ver 4-deployment.yaml
+            - name: ERL_FLAGS
+              value: "+Q 65536 +sbwt none +sbwtdcpu none +sbwtdio none"
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: RELEASE_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: levantar-vuelo-cookie
+                  key: cookie
+            # El nombre del nodo: contingencia@<IP> (ver docker/entrypoint.sh)
+            - name: NODE_BASENAME
+              value: contingencia
+            # Busca a los nodos de la región principal (se llaman levantar@<IP>).
+            # Una vez conectado a uno, Erlang lo conecta con todos. Si se corta
+            # el enlace, este pod vuelve a conectarse solo cuando vuelve.
+            - name: CLUSTER_DNS_QUERY
+              value: levantar-vuelo-nodos.default.svc.cluster.local
+            - name: CLUSTER_NODE_BASENAME
+              value: levantar
+            - name: RA_DATA_DIR
+              value: /data/ra
+            # Endpoints del laboratorio (/debug: estado del cluster, eventos en
+            # vivo, relojes). Es un cluster de prueba: en uno real, apagados.
+            - name: LAB_ENABLED
+              value: "true"
+            # Desfase del reloj de este sitio en ms (ver LevantarVuelo.Clock).
+            # También se cambia en caliente: sh k8s/contingencia.sh reloj <ms>
+            - name: CLOCK_SKEW_MS
+              value: "0"
+            # Capacidad simulada (ver 4-deployment.yaml). Contingencia también
+            # la tiene: después de un desastre atiende sola
+            - name: CAPACITY_PER_S
+              value: "0"
+          volumeMounts:
+            - name: ra-data
+              mountPath: /data
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # Igual que en 4-deployment.yaml: un pod nuevo espera a que ningún
+          # vuelo tenga reparaciones pendientes (con un tope de 3 min)
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+      volumes:
+        - name: ra-data
+          emptyDir: {}
+---
+# La puerta de entrada al sitio de contingencia, aparte de la principal:
+#
+#   curl localhost:4181 → nodo de control:30081 → Service → pod de contingencia
+#
+# Antes del desastre sirve para mirar su copia (GET /flights/<id>/location,
+# campo this_node). Después de promoverlo, para seguir vendiendo.
+apiVersion: v1
+kind: Service
+metadata:
+  name: levantar-vuelo-contingencia
+spec:
+  type: NodePort
+  selector:
+    app: levantar-vuelo-contingencia
+  ports:
+    - name: http
+      port: 4000
+      targetPort: http
+      nodePort: 30081

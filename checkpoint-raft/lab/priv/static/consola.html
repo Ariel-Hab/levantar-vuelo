@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Laboratorio · Levantar Vuelo</title>
+<style>
+  :root { --bg: #fff; --fg: #1b1b1f; --muted: #666; --line: #ddd; --ok: #1a7f37; --bad: #c62828; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #16161a; --fg: #eee; --muted: #999; --line: #333; --ok: #4ac26b; --bad: #ff6b6b; } }
+  body { margin: 0; padding: 16px; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; } p { color: var(--muted); margin: 0 0 12px; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  section { border: 1px solid var(--line); border-radius: 8px; padding: 12px; min-width: 0; }
+  h2 { font-size: 14px; margin: 0 0 8px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; } td, th { border-bottom: 1px solid var(--line); padding: 4px; text-align: left; }
+  #log { height: 420px; overflow: auto; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  button, input { font: inherit; } .ok { color: var(--ok); } .bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<h1>Laboratorio (consola)</h1>
+<p>Los datos tal como los entrega la API (<code>/api/state</code>, <code>/api/events</code>), sin dibujar. El dashboard está en <a href="/">/</a>; qué significa cada símbolo, en el <a href="/glosario">glosario visual</a>.</p>
+<main>
+  <section>
+    <h2>Nodos <span id="from"></span></h2>
+    <table id="nodes"><thead><tr><th>nodo</th><th>sitio</th><th>reloj</th><th>vuelos (rol · término · commit)</th></tr></thead><tbody></tbody></table>
+    <h2 style="margin-top:12px">Carga</h2>
+    <div id="load">—</div>
+    <div style="margin-top:8px">
+      <label>req/s <input id="rate" type="number" value="20" style="width:6em"></label>
+      <label>hot <input id="hot" type="number" value="0" step="0.1" style="width:4em"></label>
+      <button id="start">Arrancar</button> <button id="stop">Parar</button>
+    </div>
+    <h2 style="margin-top:12px">Fallas</h2>
+    <div id="chaos"></div>
+  </section>
+  <section><h2>Eventos</h2><div id="log"></div></section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const log = (text, cls) => { const d = document.createElement('div'); d.textContent = text; if (cls) d.className = cls; $('#log').prepend(d); while ($('#log').childNodes.length > 300) $('#log').lastChild.remove(); };
+
+function renderState(s) {
+  $('#from').textContent = s.cluster_error ? `· ${s.cluster_error}` : `· leído de ${s.cluster_from || '—'} · enlace ${s.dr_link || '?'}`;
+  const rows = (s.cluster?.nodes || []).map(n => {
+    const fl = (n.flights || []).map(f => `${f.id}: ${f.raft_state} · t${f.term} · ${f.commit_index}`).join('<br>');
+    const skew = n.clock ? (n.clock.skew_ms ? `${n.clock.skew_ms > 0 ? '+' : ''}${n.clock.skew_ms} ms` : 'ok') : '—';
+    return `<tr><td>${n.node}</td><td>${n.site}</td><td>${n.reachable ? skew : '<span class=bad>no contesta</span>'}</td><td>${fl}</td></tr>`;
+  });
+  $('#nodes tbody').innerHTML = rows.join('');
+  const l = s.load;
+  $('#load').textContent = l ? `${l.status}${l.last ? ` · ${l.last.completed} req/s · p50 ${l.last.latency_ms.p50} ms · p99 ${l.last.latency_ms.p99} ms · ${JSON.stringify(l.last.by_category)}` : ''}` : '—';
+}
+
+const es = new EventSource('/api/events');
+es.addEventListener('state', (e) => renderState(JSON.parse(e.data)));
+es.onmessage = (e) => log(e.data);
+['http','command','raft_state','membership','node_up','node_down','notify','alert','clock','promote','flight_created','dropped','chaos','load','upstream']
+  .forEach(t => es.addEventListener(t, (e) => { const ev = JSON.parse(e.data); log(`${t.padEnd(12)} ${ev.node || ev.source} ${JSON.stringify(ev.data)}`, t === 'chaos' && ev.data.status === 'error' ? 'bad' : null); }));
+
+fetch('/api/chaos').then(r => r.json()).then(actions => {
+  $('#chaos').innerHTML = actions.map(a => `<div><button data-id="${a.id}" title="${a.description}">${a.title}</button> <small>${Object.keys(a.params).join(', ')}</small></div>`).join('');
+  $('#chaos').onclick = async (e) => {
+    const id = e.target.dataset.id; if (!id) return;
+    const a = actions.find(x => x.id === id); const params = {};
+    for (const [k, type] of Object.entries(a.params)) {
+      const v = prompt(`${a.title}: ${k} (${type})`); if (v === null) return;
+      params[k] = type === 'integer' ? parseInt(v, 10) : type === 'boolean' ? v !== 'false' : v;
+    }
+    const r = await fetch(`/api/chaos/${id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) });
+    log(`→ ${id} ${r.status}`);
+  };
+});
+$('#start').onclick = () => fetch('/api/load', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ rate: +$('#rate').value, hot: +$('#hot').value }) }).then(r => r.json()).then(j => log(`carga: ${JSON.stringify(j)}`));
+$('#stop').onclick = () => fetch('/api/load', { method: 'DELETE' });
+</script>
+</body>
+</html>

@@ -1,0 +1,317 @@
+// Los experimentos guiados (spec §7). Son datos: agregar uno es escribir una
+// entrada. Cada paso puede tener:
+//   texto (siempre), elegir: "vuelo", accion: {chaos, params} | {load: params | "stop"} | {ritmo: pedidos/s},
+//   mira: {resaltar, texto}, espera: {evento, donde, plazo_s}, ir_a: {evento}, medir: [medida…]
+// {vuelo} se reemplaza por el vuelo elegido. Las medidas están en model/measure.js.
+
+const LOAD = { rate: 20, flights: 3, capacity: 100 };
+
+// Para los experimentos de autoescalado: volver a 3 pods sin capacidad ni carga.
+// En este orden: con el autoescalador prendido, scale falla. Si quedaron más de
+// 3 pods, el deshacer los saca de a uno (ver ExperimentPanel.js)
+const UNDO_AUTOSCALER = [{ chaos: "autoscaler_off" }, { load: "stop" },
+                         { chaos: "scale", params: { replicas: 3 } }, { chaos: "autoscaler_on", params: { per_s: 40 } }];
+
+export const EXPERIMENTS = [
+  {
+    id: "muere-el-lider", tema: "Raft", pregunta: "¿Qué pasa si muere el líder?", duracion: "~2 min",
+    hipotesis: "En menos de 2 s el vuelo tiene líder nuevo y no se pierde ninguna venta confirmada.",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "vuelo_vendiendo" }],
+    pasos: [
+      { texto: "Elegí un vuelo", elegir: "vuelo" },
+      { texto: "Matá al líder de {vuelo}", accion: { chaos: "kill_leader", params: { flight: "{vuelo}" } },
+        mira: { resaltar: "vuelo:{vuelo}", texto: "La ficha parpadea y se muda de nodo." },
+        espera: { evento: ["leader_moved", "leader_found"], donde: { flight: "{vuelo}" }, plazo_s: 20 } },
+      { texto: "Recorré la elección paso a paso: pausá y usá ← →", ir_a: { evento: "chaos" } },
+      { texto: "Resultado", medir: ["sin_lider_s", "sin_respuesta", "termino"] },
+    ],
+    cumple: { medida: "sin_lider_s", menor_que: 2 },
+    examen: { pregunta: "¿Por qué el líder nuevo tiene todas las ventas confirmadas?",
+              respuesta: "Una venta confirmada está en una mayoría, y para ganar hacen falta los votos de una mayoría que no vota a un log más viejo que el propio. Las dos mayorías se cruzan: el ganador tiene la venta." },
+    concepto: "eleccion-y-termino",
+    deshacer: [{ chaos: "scale", params: { replicas: 3 } }, { load: "stop" }],
+  },
+  {
+    id: "reemplazo-de-copia", tema: "Raft", pregunta: "¿Cómo se reemplaza una copia?", duracion: "~3 min",
+    hipotesis: "Sigue vendiendo con 2 de 3; el pod nuevo entra poniéndose al día, vota, y recién ahí sale la copia perdida.",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }],
+    pasos: [
+      { texto: "Elegí un vuelo para mirar sus copias", elegir: "vuelo" },
+      { texto: "Matá un pod que no sea el líder de {vuelo} (desde su tarjeta: ⚡ Matar el pod)", mira: { resaltar: "vuelo:{vuelo}", texto: "Una copia queda perdida, gris punteada." },
+        espera: { evento: "pod_gone", plazo_s: 60 } },
+      { texto: "Esperá al pod nuevo: entra como copia que se pone al día", mira: { resaltar: "region:principal", texto: "Aparece una tarjeta arrancando." },
+        espera: { evento: "membership", donde: { action: "add", reason: "repair" }, plazo_s: 120 } },
+      // reason: "repair", para que no la cumpla un movimiento del rebalanceo
+      { texto: "Cuando vota, sale la copia perdida", espera: { evento: "membership", donde: { action: "remove", reason: "repair" }, plazo_s: 120 } },
+      { texto: "Resultado", medir: ["reemplazo_pod_s", "sin_respuesta", "sin_quorum"] },
+    ],
+    cumple: { medida: "sin_quorum", igual: 0 },
+    examen: { pregunta: "¿Por qué primero agregar y después sacar?",
+              respuesta: "Sacando primero, el grupo queda con 2 votantes y una caída más lo deja sin mayoría. Agregando primero (sin voto) nunca baja la tolerancia." },
+    concepto: "reemplazo-de-copias",
+    deshacer: [{ chaos: "scale", params: { replicas: 3 } }, { load: "stop" }],
+  },
+  {
+    id: "sin-mayoria", tema: "CAP", pregunta: "¿Qué elige un vuelo sin mayoría?", duracion: "~2 min",
+    hipotesis: "Con un solo nodo, los vuelos no venden ni leen (contestan 503, no contestan mal); las alertas siguen andando.",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } },
+            { chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } }],
+    pasos: [
+      { texto: "Bajá a 1 pod principal", accion: { chaos: "scale", params: { replicas: 1 } }, peligro: true,
+        mira: { resaltar: "region:principal", texto: "Los vuelos pasan a \"no puede vender\"." },
+        espera: { evento: "pod_gone", plazo_s: 90 } },
+      { texto: "Mirá los pedidos: 503 (rojo) y no ventas de más", mira: { resaltar: "usuarios", texto: "La línea de cada vuelo se pone roja." } },
+      { texto: "Resultado", medir: ["sin_quorum", "sin_respuesta"] },
+    ],
+    cumple: { medida: "sin_quorum", mayor_que: 0 },
+    examen: { pregunta: "¿Por qué deja de vender si un nodo todavía tiene los datos?",
+              respuesta: "No sabe si lo que tiene es lo último confirmado: pudo haber ventas en la mayoría que no ve. Vender podría vender un asiento ya vendido; contestar 503 es elegir consistencia." },
+    concepto: "no-puede-vender",
+    deshacer: [{ chaos: "scale", params: { replicas: 3 } }, { load: "stop" }],
+  },
+  {
+    id: "desastre", tema: "Fallas", pregunta: "¿Cuánto se pierde en un desastre?", duracion: "~4 min",
+    hipotesis: "Contingencia atiende sola; se pierde lo vendido después del corte (el RPO, medido).",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "enlace_conectado" }, { chequeo: "contingencia_al_dia" }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } },
+            { chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } }],
+    pasos: [
+      { texto: "Cortá el enlace con contingencia", accion: { chaos: "cut_dr", params: {} }, mira: { resaltar: "region:contingencia", texto: "La copia pasa a \"sin enlace\"." },
+        espera: { evento: "dr_cut", plazo_s: 20 } },
+      { texto: "Dejá correr la carga unos 20 s: contingencia se atrasa", mira: { resaltar: "region:contingencia", texto: "Las ventas siguen en la principal." } },
+      { texto: "Declará el desastre", accion: { chaos: "disaster", params: {} }, peligro: true,
+        mira: { resaltar: "region:contingencia", texto: "Contingencia pasa a decidir sola." },
+        espera: { evento: "promote", plazo_s: 180 } },
+      { texto: "Resultado", medir: ["atraso_contingencia", "ventas_perdidas"] },
+    ],
+    cumple: { medida: "ventas_perdidas", mayor_que: 0 },
+    examen: { pregunta: "¿Por qué contingencia no vota, si así no se perdería nada?",
+              respuesta: "Si votara, cada venta esperaría la confirmación entre regiones y un corte del enlace podría dejar a los vuelos sin mayoría. Se acepta perder lo último (RPO) a cambio de velocidad y disponibilidad." },
+    concepto: "rpo-rto",
+    deshacer: [{ chaos: "heal_dr", params: {} }, { chaos: "failback", params: {} }, { load: "stop" }],
+  },
+  {
+    id: "failback", tema: "Fallas", pregunta: "¿Cómo se vuelve?", duracion: "~3 min",
+    hipotesis: "La región principal se rearma, recibe lo vendido en contingencia, y contingencia vuelve a ser respaldo.",
+    antes: [{ chequeo: "contingencia_promovida" }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } }, { chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } }],
+    pasos: [
+      { texto: "Reconectá el enlace", accion: { chaos: "heal_dr", params: {} }, espera: { evento: "dr_healed", plazo_s: 30 } },
+      { texto: "Volvé a la región principal", accion: { chaos: "failback", params: {} },
+        mira: { resaltar: "region:principal", texto: "Aparecen 3 pods que se ponen al día." },
+        espera: { evento: "membership", donde: { action: "add" }, plazo_s: 180 } },
+      { texto: "Esperá a que el liderazgo vuelva a la principal", espera: { evento: ["leader_moved", "leader_found"], plazo_s: 180 } },
+      { texto: "Resultado", medir: ["reemplazo_pod_s", "sin_quorum"] },
+    ],
+    examen: { pregunta: "¿Por qué volver no es solo prender la región principal?",
+              respuesta: "Los pods nuevos llegan vacíos: lo vendido durante el desastre está solo en contingencia. Tienen que entrar sin voto, copiar todo, y recién ahí votar." },
+    concepto: "failback",
+    deshacer: [],
+  },
+  {
+    id: "apagar-maquina", tema: "Fallas", pregunta: "¿Qué pasa si se apaga una máquina?", duracion: "~3 min",
+    hipotesis: "Los vuelos eligen líder en segundos y Kubernetes recién reemplaza el pod después de ~1 min y medio. (En kind, Erlang también se enteró en segundos: al apagar la máquina desaparece su red y las conexiones se cortan; el minuto de net_ticktime es para un nodo que se cuelga sin cortarlas.)",
+    antes: [{ chequeo: "en_kind" }, { chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }],
+    pasos: [
+      { texto: "Apagá la máquina de un nodo que lidere vuelos (desde su tarjeta: Apagar worker N)", mira: { resaltar: "region:principal", texto: "\"Ver máquinas\" muestra cuál se apaga." },
+        espera: { evento: "machine_stopped", plazo_s: 60, guardar: { maquina: "machine" } } },
+      { texto: "Mirá quién se entera primero", espera: { evento: ["leader_moved", "leader_found"], plazo_s: 60 } },
+      { texto: "Esperá a que Kubernetes cree el reemplazo", espera: { evento: "pod_new", plazo_s: 300 } },
+      { texto: "Resultado", medir: ["deteccion_raft_s", "deteccion_erlang_s", "deteccion_k8s_s"] },
+    ],
+    examen: { pregunta: "¿Por qué los vuelos se enteraron antes que Kubernetes?",
+              respuesta: "Raft mide latidos cada pocos cientos de ms. Kubernetes espera ~40 s para marcar la máquina no lista y después la tolerancia del pod (30 s) antes de crear otro." },
+    concepto: "deteccion-de-fallas",
+    deshacer: [{ chaos: "start_machine", params: { machine: "{maquina}" } }, { chaos: "scale", params: { replicas: 3 } }, { load: "stop" }],
+  },
+  {
+    id: "pdb", tema: "Fallas", pregunta: "¿Qué protege el PDB?", duracion: "~5 min",
+    hipotesis: "El drain saca de a un pod: el segundo espera a que el reemplazo del primero esté listo. Y el reemplazo recién se declara listo cuando ningún vuelo espera una reparación: en ese hueco ningún vuelo queda sin mayoría (medilo). Saltar de 3 a 1 réplicas saca dos de golpe.",
+    antes: [{ chequeo: "en_kind" }, { chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } },
+            { chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } }],
+    pasos: [
+      { texto: "Vaciá una máquina (desde su tarjeta: Vaciar worker N)", mira: { resaltar: "region:principal", texto: "Su pod pasa a \"apagándose\"." },
+        espera: { evento: "machine_cordoned", plazo_s: 60, guardar: { maquina1: "machine" } } },
+      { texto: "Enseguida, vaciá otra máquina: el PDB la hace esperar hasta que el reemplazo esté listo", mira: { resaltar: "region:principal", texto: "El reemplazo arranca y \"espera que se reparen N vuelos\": hasta que no llega a 0, el segundo drain no avanza." },
+        espera: { evento: "machine_cordoned", plazo_s: 180, guardar: { maquina2: "machine" } } },
+      { texto: "Esperá a que se apague su pod", espera: { evento: "pod_terminating", plazo_s: 240 } },
+      { texto: "Medí si algún vuelo quedó sin mayoría en el hueco", medir: ["sin_quorum", "sin_respuesta"] },
+      { texto: "Reabrí las dos máquinas (desde sus tarjetas) y después saltá de 3 a 1 réplicas", accion: { chaos: "scale", params: { replicas: 1 } }, peligro: true,
+        espera: { evento: "pod_gone", plazo_s: 90 } },
+      { texto: "Resultado", medir: ["sin_quorum"] },
+    ],
+    examen: { pregunta: "¿Qué protege el PDB y qué no? ¿Por qué no frena un kubectl scale?",
+              respuesta: "Protege los desalojos voluntarios (drain): saca un pod por vez según los pods listos. No mira el quórum de Raft: por eso nuestro /ready hace esperar a un pod que arranca hasta que se reparen los vuelos. Y un scale no es un desalojo: el Deployment borra los pods directamente, listos o no." },
+    concepto: "pod-y-reemplazo",
+    deshacer: [{ chaos: "uncordon_machine", params: { machine: "{maquina1}" } }, { chaos: "uncordon_machine", params: { machine: "{maquina2}" } },
+               { chaos: "scale", params: { replicas: 3 } }, { load: "stop" }],
+  },
+  {
+    id: "escalar", tema: "Escalar", pregunta: "¿Escalar ayuda?", duracion: "~3 min",
+    hipotesis: "Con el rebalanceo, los nodos nuevos reciben copias en segundos y lideran algunos vuelos (de 3 a 5 nodos, cambian de líder 2 de cada 5). Pero el vuelo caliente no mejora: todas sus ventas pasan por un único líder.",
+    antes: [{ chequeo: "tres_nodos" }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } }, { chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } },
+            { chequeo: "sin_carga", arreglar: { load: "stop" } }],
+    pasos: [
+      { texto: "Arrancá una carga con un vuelo caliente (80 % de los pedidos al primero)", accion: { load: { rate: 60, flights: 3, capacity: 200, hot: 0.8 } },
+        espera: { evento: "load", donde: { status: "corriendo" }, plazo_s: 60 } },
+      { texto: "Subí a 5 pods principales", accion: { chaos: "scale", params: { replicas: 5 } }, mira: { resaltar: "region:principal", texto: "Aparecen 2 tarjetas: arrancan vacías y, cuando se unen, reciben copias." },
+        espera: { evento: "pod_new", plazo_s: 90 } },
+      { texto: "Esperá el rebalanceo: las tarjetas nuevas reciben copias y algunos liderazgos", mira: { resaltar: "region:principal", texto: "El globo \"Rebalanceo: N vuelos mueven una copia…\"; algunas fichas se mudan a las tarjetas nuevas." },
+        espera: { evento: ["membership", "leader_transfer"], donde: { reason: "rebalance" }, plazo_s: 120 } },
+      { texto: "Mirá la línea del vuelo caliente un rato", mira: { resaltar: "usuarios", texto: "El grosor no se reparte: sus ventas las sigue ordenando un solo líder." } },
+      { texto: "Resultado", medir: ["rebalanceo", "pedidos_por_nodo", "pedidos_por_lider", "sin_respuesta"] },
+    ],
+    examen: { pregunta: "¿Por qué sumar nodos no acelera un vuelo muy pedido?",
+              respuesta: "El rebalanceo reparte vuelos: cada nodo nuevo recibe copias y lidera su parte (~1/N). Pero todas las ventas de un vuelo pasan por su único líder, que las ordena, y un grupo Raft no se parte: al vuelo caliente le da igual cuántos nodos haya." },
+    concepto: "escalar-con-estado",
+    // Al bajar a 3, el deshacer saca de a un pod (ver ExperimentPanel.js): con el rebalanceo, los nodos nuevos tienen copias
+    deshacer: [{ load: "stop" }, { chaos: "scale", params: { replicas: 3 } }],
+  },
+  {
+    // Con la capacidad simulada y el autoescalador del lab, no con el HPA: los
+    // pods comparten la CPU de la máquina y el HPA mediría la notebook
+    id: "autoescalado", tema: "Escalar", pregunta: "¿El autoescalado ayuda?", duracion: "~8 min",
+    hipotesis: "Con capacidad de 40 pedidos/s por nodo, 60 pedidos/s dejan a los 3 nodos cerca del 50 %: debajo del objetivo (60 %), el autoescalador no hace nada. A 120 pedidos/s llegan al ~100 % y pide ⌈3 × 100 / 60⌉ = 5 pods. Los suma de a uno cada 30 s, cada pod nuevo recibe vuelos por el rebalanceo y la utilización baja hacia el 60 %.",
+    antes: [{ chequeo: "tres_nodos" }, { chequeo: "sin_carga", arreglar: { load: "stop" } }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } }],
+    pasos: [
+      { texto: "Fijá la capacidad simulada en 40 pedidos/s por nodo", accion: { chaos: "capacity", params: { per_s: 40 } },
+        mira: { resaltar: "region:principal", texto: "Cada tarjeta muestra una barrita con su utilización: los últimos 10 s, de 0 a 100 %." },
+        espera: { evento: "chaos", donde: { action: "capacity", status: "ok" }, plazo_s: 30 } },
+      { texto: "Arrancá una carga de 60 pedidos/s repartida en 24 vuelos", accion: { load: { rate: 60, flights: 24, capacity: 5000 } },
+        mira: { resaltar: "region:principal", texto: "Cada nodo se ocupa con los vuelos que lidera, no con los pedidos que entran por él. Con muchos vuelos el reparto sale más parejo." },
+        espera: { evento: "load", donde: { status: "corriendo" }, plazo_s: 90 } },
+      { texto: "Prendé el autoescalador del lab (objetivo 60 %, hasta 5 pods)", accion: { chaos: "autoscaler_on", params: { target: 60, max: 5 } },
+        mira: { resaltar: "region:principal", texto: "La cuenta en el panel de la región: \"50 % con 3 pods (objetivo 60 %) → quiere 3; se queda en 3\"." },
+        espera: { evento: "autoscaler", plazo_s: 30 } },
+      { texto: "Subí la carga a 120 pedidos/s", accion: { ritmo: 120 },
+        mira: { resaltar: "region:principal", texto: "Las barritas se ponen rojas: con 3 nodos no alcanza y algunos rechazan pedidos (503 saturated). A los 15 s, la cuenta: \"… → quiere 5; sube a 4\"." },
+        espera: { evento: "autoscaler_scale", plazo_s: 60 } },
+      { texto: "Cuando el pod nuevo se une, el rebalanceo le pasa vuelos: recién ahí suma capacidad", mira: { resaltar: "region:principal", texto: "El globo \"Rebalanceo: …\". La tarjeta nueva arranca en 0 % y se ocupa cuando lidera vuelos." },
+        espera: { evento: ["membership", "leader_transfer"], donde: { reason: "rebalance" }, plazo_s: 120 } },
+      { texto: "Esperá a que llegue a 5 pods: sube de a uno cada 30 s", mira: { resaltar: "region:principal", texto: "Con 4 pods la cuenta da ~75 %: todavía quiere 5. Un pod que arranca cuenta 0 %, así no sube dos veces por el mismo pico." },
+        espera: { evento: "autoscaler_scale", donde: { to: 5 }, plazo_s: 180 } },
+      { texto: "Dejá correr un minuto: la utilización baja, pero no queda pareja", mira: { resaltar: "region:principal", texto: "Cada nodo carga con los vuelos que lidera: el reparto es por vuelo, no por pedido." } },
+      { texto: "Resultado", medir: ["autoescalador", "utilizacion_por_nodo", "rechazados", "rebalanceo", "sin_quorum"] },
+    ],
+    cumple: { medida: "autoescalador", mayor_que: 3 },
+    examen: { pregunta: "¿Por qué el autoescalador mira la utilización y no los pedidos que entran por cada pod? ¿Y por qué un pod nuevo no ayuda enseguida?",
+              respuesta: "El trabajo de cada vuelo lo hace el nodo de su líder, entre por donde entre el pedido: los pedidos que entran por un pod no dicen cuánto trabaja. Un pod nuevo arranca sin vuelos; suma capacidad recién cuando el rebalanceo le mueve copias y liderazgos. Por eso el autoescalador frena (de a un pod cada 30 s) y cuenta como 0 % a los pods que todavía no midieron: si no, pediría más pods por el mismo pico." },
+    concepto: "autoescalador",
+    deshacer: UNDO_AUTOSCALER,
+  },
+  {
+    id: "vuelo-caliente", tema: "Escalar", pregunta: "¿Y si un vuelo está muy pedido?", duracion: "~6 min",
+    hipotesis: "Con el 40 % de los pedidos a un solo vuelo, el nodo de su líder queda al 100 % y rechaza pedidos. El autoescalador ve el promedio y suma pods, pero el vuelo caliente sigue en un solo líder: su nodo sigue al 100 % aunque haya más pods.",
+    antes: [{ chequeo: "tres_nodos" }, { chequeo: "sin_carga", arreglar: { load: "stop" } }, { chequeo: "sin_autoescalado", arreglar: { chaos: "autoscale_off" } }],
+    pasos: [
+      { texto: "Fijá la capacidad simulada en 40 pedidos/s por nodo", accion: { chaos: "capacity", params: { per_s: 40 } },
+        espera: { evento: "chaos", donde: { action: "capacity", status: "ok" }, plazo_s: 30 } },
+      { texto: "Prendé el autoescalador del lab (objetivo 60 %, hasta 5 pods)", accion: { chaos: "autoscaler_on", params: { target: 60, max: 5 } },
+        espera: { evento: "autoscaler", plazo_s: 30 } },
+      { texto: "Arrancá 150 pedidos/s con un vuelo caliente (40 % de los pedidos al primero)", accion: { load: { rate: 150, flights: 6, capacity: 5000, hot: 0.4 } },
+        mira: { resaltar: "region:principal", texto: "El vuelo #1 recibe ~75 pedidos/s y el nodo de su líder atiende 40: su barrita queda en rojo y rechaza el resto." },
+        espera: { evento: "load", donde: { status: "corriendo" }, plazo_s: 90 } },
+      { texto: "Esperá a que el autoescalador sume un pod", mira: { resaltar: "region:principal", texto: "La cuenta usa el promedio: el nodo saturado pesa lo mismo que los demás." },
+        espera: { evento: "autoscaler_scale", plazo_s: 90 } },
+      { texto: "Esperá el rebalanceo: los pods nuevos reciben vuelos", espera: { evento: ["membership", "leader_transfer"], donde: { reason: "rebalance" }, plazo_s: 120 } },
+      { texto: "Dejá correr un minuto: ¿bajó el nodo del vuelo caliente?", mira: { resaltar: "region:principal", texto: "Los otros nodos bajan; el del vuelo #1 sigue al 100 %. Si el rebalanceo le mudó el líder, se lleva el problema al nodo nuevo." } },
+      { texto: "Resultado", medir: ["nodo_caliente", "rechazados", "utilizacion_por_nodo", "autoescalador"] },
+    ],
+    cumple: { medida: "nodo_caliente", mayor_que: 89 },
+    examen: { pregunta: "¿Por qué sumar pods no alivia a un vuelo muy pedido? ¿Qué se podría hacer?",
+              respuesta: "Todas las ventas de un vuelo las ordena su líder, y un grupo Raft no se parte: un solo nodo trabaja para ese vuelo. Más pods reparten los demás vuelos, pero el caliente sigue en uno, y el promedio que mira el autoescalador lo esconde. Opciones: un nodo más grande para ese vuelo (escalar vertical), sacarle trabajo al líder (lecturas desde las copias, si se acepta leer algo viejo) o partir el vuelo si la regla de negocio lo permite (por ejemplo, un grupo por tipo de asiento)." },
+    concepto: "escalar-con-estado",
+    deshacer: UNDO_AUTOSCALER,
+  },
+  {
+    id: "nodo-aislado", tema: "CAP", pregunta: "¿Y si un nodo queda aislado, pero vivo?", duracion: "~3 min",
+    hipotesis: "Los otros dos nodos son mayoría: en segundos eligen otro líder con un término mayor y el vuelo sigue vendiendo. El aislado sigue andando (el lab le llega) pero no confirma nada: no hay dos ventas confirmadas del mismo asiento. Al curarlo vuelve como seguidor.",
+    antes: [{ chequeo: "en_kind" }, { chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }, { chequeo: "vuelo_vendiendo" }],
+    pasos: [
+      { texto: "Elegí un vuelo", elegir: "vuelo" },
+      { texto: "Aislá al líder de {vuelo}: sigue vivo, sin red con los otros nodos", accion: { chaos: "isolate_node", params: { flight: "{vuelo}" } },
+        mira: { resaltar: "vuelo:{vuelo}", texto: "La tarjeta del nodo dice \"✂ aislado\". El vuelo busca líder y lo encuentra en otro nodo." },
+        espera: { evento: ["leader_moved", "leader_found"], donde: { flight: "{vuelo}" }, plazo_s: 30 } },
+      { texto: "Mirá el nodo aislado: sigue \"funcionando\" para Kubernetes, pero sus vuelos no confirman nada", mira: { resaltar: "vuelo:{vuelo}", texto: "Kubernetes no lo reemplaza: el proceso está vivo. Solo Raft se da cuenta." } },
+      { texto: "Curá la red", accion: { chaos: "heal_network", params: {} } },
+      { texto: "Resultado", medir: ["sin_lider_s", "sin_respuesta", "termino"] },
+    ],
+    cumple: { medida: "sin_lider_s", menor_que: 10 },
+    examen: { pregunta: "Si el aislado se sigue creyendo líder, ¿por qué no vende un asiento que ya vendió el otro lado?",
+              respuesta: "Para confirmar una venta necesita que una mayoría la guarde, y aislado solo se tiene a sí mismo: la venta queda sin confirmar y el cliente recibe un error o nada. Del otro lado, 2 de 3 son mayoría y eligen otro líder con un término mayor. Al volver, el aislado ve ese término, se baja a seguidor y descarta lo que no se confirmó." },
+    concepto: "particion",
+    deshacer: [{ chaos: "heal_network" }, { load: "stop" }],
+  },
+  {
+    id: "nodo-con-perdida", tema: "Fallas", pregunta: "¿Cuánta pérdida de red aguanta un líder?", duracion: "~4 min",
+    hipotesis: "Con 30 % de pérdida el vuelo sigue vendiendo, más lento: TCP reenvía lo perdido. Con 90 %, los seguidores dejan de escuchar al líder y eligen otro, aunque el líder esté vivo.",
+    antes: [{ chequeo: "en_kind" }, { chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "tres_nodos" }, { chequeo: "vuelo_vendiendo" }],
+    pasos: [
+      { texto: "Elegí un vuelo", elegir: "vuelo" },
+      { texto: "Hacé que el líder de {vuelo} pierda el 30 % de los paquetes", accion: { chaos: "net_loss", params: { flight: "{vuelo}", loss_pct: 30 } },
+        mira: { resaltar: "vuelo:{vuelo}", texto: "La tarjeta dice \"📉 pierde 30 %\". Mirá la latencia del vuelo en su panel: sube, pero sigue vendiendo." } },
+      { texto: "Subí la pérdida al 90 %", accion: { chaos: "net_loss", params: { flight: "{vuelo}", loss_pct: 90 } },
+        mira: { resaltar: "vuelo:{vuelo}", texto: "Ahora casi no se lo escucha: los seguidores dejan de recibir sus latidos." },
+        espera: { evento: ["leader_moved", "leader_found"], donde: { flight: "{vuelo}" }, plazo_s: 60 } },
+      { texto: "Curá la red", accion: { chaos: "heal_network", params: {} } },
+      { texto: "Resultado", medir: ["sin_lider_s", "sin_respuesta", "termino"] },
+    ],
+    cumple: { medida: "termino", mayor_que: 0 },
+    examen: { pregunta: "El líder no se cayó: ¿por qué los otros eligen otro?",
+              respuesta: "Raft no puede distinguir un líder caído de uno al que no se lo escucha: los dos se ven igual, sin latidos. Pasado el tiempo de elección, un seguidor se postula. Por eso un nodo con la red mala es peor que uno caído: puede ir y volver, y cada vuelta es una elección." },
+    concepto: "deteccion-de-fallas",
+    deshacer: [{ chaos: "heal_network" }, { load: "stop" }],
+  },
+  {
+    id: "reloj", tema: "Tiempo", pregunta: "¿Qué pasa si un reloj miente?", duracion: "~2 min",
+    hipotesis: "Raft ni se entera; el fin de la oferta se adelanta y los eventos de ese nodo aparecen \"en el futuro\".",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }],
+    pasos: [
+      { texto: "Elegí un vuelo", elegir: "vuelo" },
+      { texto: "Adelantá 5 min el reloj de su líder (desde su tarjeta: Adelantar el reloj)", mira: { resaltar: "vuelo:{vuelo}", texto: "La tarjeta muestra un relojito." },
+        espera: { evento: "clock", plazo_s: 60, guardar: { nodo: "@node" } } },
+      { texto: "Mirá las ventas y el historial: las horas de ese nodo saltan", ir_a: { evento: "clock" } },
+      { texto: "Resultado", medir: ["sin_respuesta", "termino"] },
+    ],
+    cumple: { medida: "termino", igual: 0 },
+    examen: { pregunta: "¿Por qué Raft no usa la hora para ordenar?",
+              respuesta: "Los relojes no coinciden y pueden saltar: ordenar por hora aplicaría las ventas en órdenes distintos en cada copia. El líder numera las entradas dentro de un término: ese orden es el mismo para todos." },
+    concepto: "desfase",
+    deshacer: [{ chaos: "clock", params: { node: "{nodo}", skew_ms: 0 } }, { load: "stop" }],
+  },
+  {
+    id: "promover-sin-desastre", tema: "Fallas", avanzado: true, pregunta: "¿Y si promovés sin desastre?", duracion: "~3 min",
+    hipotesis: "Con el enlace cortado y la principal viva, quedan dos líderes vendiendo el mismo vuelo (split brain). Al reconectar gana la historia de término más alto (la de contingencia) y se pierden ventas que el cliente ya tenía confirmadas. En kind se perdieron 282 de 460 y 312 de 491.",
+    antes: [{ chequeo: "carga_encendida", arreglar: { load: LOAD } }, { chequeo: "enlace_conectado" }],
+    pasos: [
+      { texto: "Cortá el enlace con contingencia", accion: { chaos: "cut_dr", params: {} }, espera: { evento: "dr_cut", plazo_s: 20 } },
+      { texto: "Promové contingencia con la región principal viva", accion: { chaos: "promote", params: {} }, peligro: true,
+        mira: { resaltar: "region:contingencia", texto: "¿Aparecen dos líderes del mismo vuelo?" },
+        espera: { evento: "promote", plazo_s: 60 } },
+      { texto: "Dejá vender un rato: la principal sigue vendiendo, y contingencia vende lo que le llegue" },
+      { texto: "Reconectá el enlace: una de las dos historias pisa a la otra", accion: { chaos: "heal_dr", params: {} },
+        mira: { resaltar: "region:principal", texto: "Compará lo vendido con lo que el cliente tenía confirmado." },
+        espera: { evento: "split_healed", plazo_s: 120 } },
+      { texto: "Resultado", medir: ["ventas_perdidas", "sin_quorum"] },
+    ],
+    cumple: { medida: "ventas_perdidas", mayor_que: 0 },
+    examen: { pregunta: "¿Qué protección faltaría para impedirlo?",
+              respuesta: "Un cerco (fencing): que la principal no pueda seguir confirmando una vez promovida contingencia. Por ejemplo, apagarla antes (como el desastre) o un testigo externo con un número de época que las réplicas verifiquen." },
+    concepto: "split-brain",
+    deshacer: [{ chaos: "heal_dr", params: {} }, { chaos: "failback", params: {} }, { load: "stop" }],
+  },
+];
+
+export const EXPERIMENT_BY_ID = Object.fromEntries(EXPERIMENTS.map((e) => [e.id, e]));
+
+// El lab arranca con el autoescalador prendido (Lab.Autoscaler), y mientras
+// está prendido escalar a mano, el desastre y la vuelta se bloquean. Los
+// experimentos que los usan lo apagan antes (un chequeo con su arreglo) y lo
+// vuelven a prender al deshacer, con la capacidad de por defecto.
+const MANUAL = ["scale", "disaster", "failback"];
+for (const e of EXPERIMENTS) {
+  const actions = [...e.pasos.map((p) => p.accion), ...(e.deshacer ?? [])].filter(Boolean);
+  if (!actions.some((a) => MANUAL.includes(a.chaos))) continue;
+  if (e.pasos.some((p) => p.accion?.chaos === "autoscaler_on")) continue; // los de autoescalado ya lo manejan
+  e.antes = e.antes ?? [];
+  if (!e.antes.some((a) => a.chequeo === "sin_autoescalador")) e.antes.push({ chequeo: "sin_autoescalador", arreglar: { chaos: "autoscaler_off" } });
+  e.deshacer = [...(e.deshacer ?? []), { chaos: "autoscaler_on", params: { per_s: 40 } }];
+}

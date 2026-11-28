@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "Solo para correr las pruebas del modelo del dashboard (node --test). Sin dependencias.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/js/"
+  }
+}

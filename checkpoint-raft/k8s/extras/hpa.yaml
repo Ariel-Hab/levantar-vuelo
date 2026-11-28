@@ -1,0 +1,100 @@
+# HorizontalPodAutoscaler (HPA): cambia solo la cantidad de pods del Deployment
+# principal según la CPU que usan. Es OPCIONAL: up.sh no lo aplica (está fuera
+# de k8s/app/) y por defecto el escalado es a mano.
+#
+# Ojo: en kind todos los pods comparten la CPU de una misma máquina, así que lo
+# que mide es la máquina, no cada pod. Para estudiar el autoescalado, el lab
+# tiene su propio autoescalador (fallas capacity y autoscaler_on): hace esta
+# misma cuenta con una capacidad simulada por nodo (docs/tradeoffs.md, sección
+# 18). Los dos no pueden estar prendidos a la vez. Este se prende y se apaga con
+#
+#   sh k8s/autoscale.sh on | off | status
+#
+# o desde el laboratorio (fallas autoscale_on y autoscale_off). Necesita
+# metrics-server, que kind no trae: autoscale.sh lo instala.
+#
+# Cómo decide: cada 15 s le pide a metrics-server la CPU de cada pod, saca el
+# promedio y calcula cuántos pods harían falta para que el promedio quede en el
+# objetivo:
+#
+#   pods = ceil(pods actuales × CPU medida / objetivo)
+#
+# Con 3 pods al 90 % y objetivo 60 %: ceil(3 × 90 / 60) = 5. Después lo recorta
+# entre minReplicas y maxReplicas y lo frena con la política de behavior.
+#
+# Mientras esté prendido, el HPA es el dueño de spec.replicas del Deployment:
+#   - un kubectl scale a mano dura hasta su próxima vuelta (~15 s);
+#   - no vuelvas a correr up.sh: su kubectl apply pone replicas: 3 de golpe,
+#     y bajar de 5 a 3 de una vez es justo lo que la política de abajo evita.
+# El lab bloquea scale, disaster y failback mientras esté prendido.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: levantar-vuelo
+spec:
+  # A quién escala: el Deployment de la región principal (4-deployment.yaml).
+  # Contingencia no: es un solo pod que no vota.
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: levantar-vuelo
+
+  # Nunca menos de 3: cada vuelo tiene 3 copias que votan, cada una en un pod
+  # distinto, y así aguanta que se caiga uno. Con 2 pods, la caída de uno
+  # dejaría a los vuelos sin mayoría.
+  minReplicas: 3
+  # El mismo tope que la falla scale del lab. Ojo: hay 3 máquinas principales,
+  # así que pasando de 3 pods algunas máquinas tienen 2 (la anti-afinidad es
+  # "preferred"). Si se cae una de esas, un vuelo puede perder 2 de sus 3
+  # copias. Es el costo de escalar sobre 3 máquinas.
+  maxReplicas: 6
+
+  # El objetivo: que cada pod use en promedio el 60 % de la CPU que PIDE
+  # (requests.cpu: 100m en 4-deployment.yaml), o sea 60 milicores. Se mide
+  # contra lo pedido, no contra la máquina.
+  #
+  # Por qué 60 y no 80 o 90: un pod nuevo tarda en servir (arranca la VM, se
+  # une al cluster, pasa minReadySeconds y recibe copias de vuelos). Un objetivo
+  # más bajo escala antes y deja margen para aguantar el pico mientras tanto.
+  # Además, como lo pedido es poco (100m), la carga del lab alcanza para pasarlo.
+  #
+  # La VM de Erlang corre sin espera activa (+sbwt none en ERL_FLAGS, ver
+  # 4-deployment.yaml): sin eso, en reposo gastaba CPU girando y la medición
+  # exageraba el trabajo real. Para ver cuánto usa cada pod: kubectl top pods.
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+
+  behavior:
+    # Subir: de a 1 pod cada 30 s, apenas la medición pasa el objetivo. De 3
+    # a 6 tarda ~1 min y medio. Subir de a varios reaccionaría al mismo pico
+    # más de una vez, antes de que los pods nuevos lleguen a ayudar.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30
+
+    # Bajar: de a 1 pod por minuto, y solo si la CPU estuvo baja los últimos
+    # 2 minutos (la ventana de estabilización: el HPA usa la recomendación más
+    # alta de la ventana, así una baja momentánea no saca pods).
+    #
+    # Por qué tan despacio: cada pod que se va se lleva una copia de cada vuelo
+    # que tenía. Membership la repone en otro pod en segundos (en el experimento
+    # 7 del lab se midió de 1 a 3 s). Un minuto entre bajas le da tiempo de
+    # sobra antes de sacar el siguiente. Bajar 2 de golpe podría sacar 2 de las
+    # 3 copias de un vuelo: sin mayoría hasta que se repongan.
+    #
+    # El PDB (5-pdb.yaml) no ayuda acá: protege de desalojos (kubectl drain),
+    # y bajar réplicas no es un desalojo. El ritmo lo pone esta política.
+    scaleDown:
+      stabilizationWindowSeconds: 120
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60

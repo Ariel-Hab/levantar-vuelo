@@ -1,0 +1,21 @@
+# PodDisruptionBudget (PDB): cuántos pods se pueden sacar a la vez en una baja
+# voluntaria. Voluntaria es cuando alguien decide sacar pods: vaciar un nodo
+# para mantenimiento (kubectl drain), actualizar el cluster.
+#
+# Con maxUnavailable: 1, Kubernetes saca un pod y espera a que su reemplazo
+# esté listo antes de sacar el siguiente. Así un mantenimiento nunca baja 2 de
+# los 3 nodos a la vez: los vuelos quedarían sin quórum (503), y si bajaran los
+# 3 solo quedaría la copia del sitio de contingencia (ver los límites de
+# docs/tradeoffs.md).
+#
+# No protege de bajas involuntarias, como que se corte la luz de una máquina:
+# eso no lo controla nadie.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: levantar-vuelo
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: levantar-vuelo

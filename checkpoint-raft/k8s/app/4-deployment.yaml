@@ -1,0 +1,230 @@
+# Deployment: le dice a Kubernetes "quiero 3 pods iguales de levantar-vuelo,
+# siempre". Si un pod se muere, o se cae el nodo donde estaba, crea otro. Si
+# cambia la plantilla del pod (por ejemplo, la imagen), los reemplaza de a uno.
+#
+# Equivale al servicio "app" de docker-compose.yml con replicas: 3.
+#
+# Un pod es la unidad mínima de Kubernetes: uno o más contenedores que
+# comparten IP. Acá cada pod tiene un solo contenedor, que corre un nodo de Erlang.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: levantar-vuelo
+spec:
+  replicas: 3
+
+  # Qué pods son "míos": los que tienen esta etiqueta. Tiene que coincidir con
+  # las etiquetas de la plantilla de abajo.
+  selector:
+    matchLabels:
+      app: levantar-vuelo
+
+  # Cómo reemplaza los pods en una actualización (kubectl rollout restart, o
+  # cambiar la imagen): primero crea uno nuevo (maxSurge: 1) y recién cuando
+  # está disponible borra uno viejo (maxUnavailable: 0). Nunca hay menos de 3.
+  # Al empezar a borrar el viejo ya crea el nuevo siguiente: los dos pasan a la vez.
+  #
+  # "Disponible" sale del readinessProbe (abajo): un pod nuevo no se declara
+  # listo hasta que ningún vuelo espera una reparación. Así, cuando se borra el
+  # siguiente pod viejo, cada vuelo ya repuso la copia que tenía en el
+  # anterior y tiene sus 3 copias: perder una lo deja con 2 de 3, con mayoría.
+  # Sin eso, con muchos vuelos, se borraba el siguiente antes de terminar de
+  # reponer y algún vuelo quedaba con 1 de 3 (docs/tradeoffs.md, sección 14).
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  # Un pod nuevo cuenta como disponible recién 10 s después de estar listo:
+  # que no se caiga apenas arrancó. Antes era lo único que le daba tiempo a
+  # Membership de copiar los vuelos (y con muchos no alcanzaba); ahora eso lo
+  # espera /ready, y esto queda como margen.
+  minReadySeconds: 10
+
+  # La plantilla: cómo es cada pod
+  template:
+    metadata:
+      labels:
+        app: levantar-vuelo
+    spec:
+      # Cuánto espera Kubernetes a que el pod termine solo después de mandarle
+      # SIGTERM, antes de matarlo. Con SIGTERM, la VM de Erlang hace un apagado
+      # ordenado; en los vuelos donde este pod era líder, los otros miembros
+      # votan uno nuevo.
+      terminationGracePeriodSeconds: 30
+
+      # Solo en las máquinas de la región principal (la etiqueta la pone
+      # k8s/kind.yaml). La de contingencia es para su propio pod.
+      nodeSelector:
+        sitio: principal
+
+      # Preferí poner cada pod en un nodo (máquina) distinto. Si dos pods
+      # compartieran nodo y se cayera ese nodo, se perderían dos de los tres
+      # miembros de algunos vuelos: sin quórum.
+      #
+      # "preferred" y no "required": durante una actualización hay 4 pods y 3
+      # workers, y con "required" el cuarto no tendría dónde ir.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: levantar-vuelo
+
+      # Si un nodo deja de responder, Kubernetes espera 5 minutos (el valor por
+      # defecto) antes de dar por perdidos sus pods y crearlos en otro nodo. Lo
+      # bajamos a 30 s.
+      #
+      # Los vuelos no esperan esto: si se cae el líder de un vuelo, los otros
+      # miembros dejan de recibir sus latidos y votan uno nuevo en segundos.
+      # Esto es para volver a tener 3 pods (y que Membership complete los
+      # miembros que faltan).
+      tolerations:
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+
+      containers:
+        - name: app
+          # La construye k8s/up.sh y la copia a los nodos con "kind load".
+          # Never: no intentar bajarla de internet (no está publicada en ningún lado).
+          image: levantar-vuelo-raft:dev
+          imagePullPolicy: Never
+
+          ports:
+            - name: http
+              containerPort: 4000
+
+          env:
+            - name: MIX_ENV
+              value: prod
+            # Erlang dimensiona su tabla de "puertos" (sockets, archivos) según
+            # el límite de archivos abiertos del contenedor. En los nodos de kind
+            # (containerd 2.x) ese límite es ~1.000 millones, mil veces más que en
+            # Docker, y la VM reservaba ~500 MB al arrancar: se pasaba del límite
+            # de memoria y el kernel la mataba. +Q fija el máximo de puertos en
+            # 65536, el valor normal.
+            #
+            # +sbwt none +sbwtdcpu none +sbwtdio none: sin espera activa (busy
+            # wait). Por defecto, un scheduler de la VM que se queda sin trabajo
+            # sigue girando un rato antes de dormirse, por si llega algo: baja la
+            # latencia pero gasta CPU sin hacer nada. Acá todos los pods comparten
+            # la CPU de una misma máquina (la notebook), así que esa CPU tirada se
+            # la sacan a los demás y ensucia lo que mide el HPA. Sin espera
+            # activa, un nodo en reposo casi no usa CPU.
+            - name: ERL_FLAGS
+              value: "+Q 65536 +sbwt none +sbwtdcpu none +sbwtdio none"
+            # La IP del pod. Kubernetes la conoce recién al crearlo y la pasa
+            # con la "downward API" (datos del propio pod). El entrypoint arma
+            # el nombre del nodo con ella: levantar@<IP>
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            # La cookie, desde el Secret (1-secret-cookie.yaml)
+            - name: RELEASE_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: levantar-vuelo-cookie
+                  key: cookie
+            # A quién le pregunta libcluster por los otros nodos: al Service
+            # headless (2-service-nodos.yaml)
+            - name: CLUSTER_DNS_QUERY
+              value: levantar-vuelo-nodos.default.svc.cluster.local
+            # Dónde guarda ra el log de los grupos Raft: en el volumen de abajo
+            - name: RA_DATA_DIR
+              value: /data/ra
+            # Endpoints del laboratorio (/debug: estado del cluster, eventos en
+            # vivo, relojes). Es un cluster de prueba: en uno real, apagados.
+            - name: LAB_ENABLED
+              value: "true"
+            # El interruptor del rebalanceo: cuántos cambios (mover una copia o
+            # un líder adonde dice el hash) hace cada nodo por vuelta de
+            # Membership, cada 2 s. 0 lo apaga: los pods nuevos quedan vacíos.
+            # Ver docs/tradeoffs.md, secciones 6 y 7.
+            - name: REBALANCE_PER_ROUND
+              value: "5"
+            # Capacidad simulada de cada nodo, en pedidos por segundo (ver
+            # LevantarVuelo.Capacidad): la "CPU" que mira el autoescalador del
+            # lab. 0 = sin límite (apagada). Se cambia en caliente con
+            # POST /debug/capacity (falla capacity del lab); un pod nuevo copia
+            # la de sus vecinos.
+            - name: CAPACITY_PER_S
+              value: "0"
+
+          # El log de Raft va a un volumen emptyDir: una carpeta del pod que
+          # sobrevive si se reinicia el contenedor (lo reinicia el liveness
+          # probe, o se cae la VM) y se borra con el pod.
+          #
+          # Que sobreviva al reinicio importa: un miembro que vuelve sin su log
+          # se olvidó de a quién votó y qué confirmó, y con eso puede ayudar a
+          # elegir un líder al que le faltan ventas confirmadas. Con el volumen,
+          # Membership lo relevanta con su log (mismo pod, misma IP, mismo nodo).
+          #
+          # Que se borre con el pod también está bien: un pod nuevo tiene otra
+          # IP, o sea otro nombre de nodo, y entra como miembro nuevo.
+          volumeMounts:
+            - name: ra-data
+              mountPath: /data
+
+          # Tres chequeos. Por qué miran lo que miran: docs/tradeoffs.md, sección 12.
+          #
+          # startup: ¿ya arrancó? Hasta que pase, los otros dos no corren.
+          # Da hasta 60 s (30 intentos, uno cada 2 s) para levantar la VM.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          # liveness: ¿sigue vivo? Si falla 3 veces seguidas, Kubernetes
+          # reinicia el contenedor. El log de Raft sobrevive (está en el
+          # volumen), pero mientras arranca ese miembro no vota: /health solo
+          # mira que la VM conteste, así que reinicia solo si está colgada de verdad.
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            failureThreshold: 3
+          # readiness: ¿le mando pedidos? Mientras falle, el Service HTTP no le
+          # manda tráfico, pero no lo reinicia, y una actualización no sigue
+          # con el próximo pod. /ready da 200 cuando el nodo ya se unió al
+          # cluster y, la primera vez, cuando no queda ningún vuelo esperando
+          # una reparación (el pestillo de LevantarVuelo.Health, con un tope de
+          # 3 min). Después sigue listo aunque se caigan otros.
+          #
+          # No va en el startupProbe: si un arranque se pasara de su límite,
+          # Kubernetes reiniciaría el contenedor, y esperar reparaciones no es
+          # estar colgado. timeoutSeconds: 3 porque /ready le pregunta a cada
+          # nodo (hasta 1,5 s) mientras el pestillo está cerrado.
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+
+          # requests: lo que el pod reserva. El scheduler lo usa para elegir un
+          # nodo con lugar. limits: el máximo de memoria; si se pasa,
+          # Kubernetes mata el contenedor (OOMKilled).
+          resources:
+            requests:
+              cpu: 100m        # 100 milicores: un décimo de CPU
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+
+      # El volumen del log de Raft (ver volumeMounts arriba)
+      volumes:
+        - name: ra-data
+          emptyDir: {}

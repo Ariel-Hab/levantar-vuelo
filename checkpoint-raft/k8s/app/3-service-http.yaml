@@ -1,0 +1,24 @@
+# Service HTTP: la puerta de entrada, como el nginx de docker compose. Tiene
+# una IP fija dentro del cluster y reparte las conexiones entre los pods
+# listos. Un pod que no pasa el readinessProbe (/ready) no recibe pedidos.
+#
+# type: NodePort además abre el puerto 30080 en todos los nodos. kind.yaml
+# publica el del nodo de control en localhost:4180:
+#
+#   curl localhost:4180 → nodo de control:30080 → Service → algún pod:4000
+#
+# Solo elige los pods de la región principal (app: levantar-vuelo). El sitio de
+# contingencia tiene su propio Service (6-contingencia.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: levantar-vuelo
+spec:
+  type: NodePort
+  selector:
+    app: levantar-vuelo
+  ports:
+    - name: http
+      port: 4000        # el puerto del Service dentro del cluster
+      targetPort: http  # el puerto del contenedor, por nombre (ver el Deployment)
+      nodePort: 30080   # el puerto en cada nodo (tiene que estar entre 30000 y 32767)

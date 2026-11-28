@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pantalla del lab v2</title>
+<style>
+  :root {
+    --paper:#fbfaf7; --ink:#1f2430; --muted:#6b7280; --line:#e4e6eb;
+    --acc:#2b62d9; --acc-soft:#e3ebfc;
+    --ok:#2f9e5b; --warn:#c98500; --bad:#d64545; --unk:#9aa0a6; --unc:#a347d1; --pencil:#7d8590;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#eceae4; color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .wrap { padding:22px; overflow-x:auto; }
+  .intro { max-width:1200px; margin:0 auto 18px; }
+  h1 { font-size:21px; margin:0 0 6px; }
+  h2 { font-size:16px; margin:34px auto 4px; max-width:1200px; }
+  .say { max-width:1200px; margin:0 auto 10px; color:var(--muted); font-size:13.5px; }
+  .principles { display:grid; grid-template-columns:repeat(5,1fr); gap:10px; }
+  .pr { background:#fff; border:1px solid var(--line); border-radius:10px; padding:10px 12px; font-size:13px; }
+  .pr b { display:block; margin-bottom:2px; }
+  svg { display:block; width:100%; height:auto; }
+  svg text { font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }
+  .spin { transform-box:fill-box; transform-origin:center; animation:spin 4s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg) } }
+
+  .frame { width:1200px; height:600px; margin:0 auto; border:1px solid #cfd3da; border-radius:12px; background:var(--paper); display:grid; grid-template-rows:46px minmax(0,1fr); overflow:hidden; box-shadow:0 10px 30px rgba(0,0,0,.09); }
+  .top { display:flex; align-items:center; gap:8px; padding:0 14px; border-bottom:1px solid var(--line); background:#fff; font-size:13px; white-space:nowrap; }
+  .brand { font-weight:650; }
+  .sp { flex:1; }
+  .chip { display:inline-flex; align-items:center; gap:4px; padding:2px 10px; border-radius:999px; border:1px solid var(--line); background:#fff; font-size:12.5px; }
+  .chip.ok { color:#23794a; border-color:#bfe3cd; background:#f0f9f3; }
+  .chip.warn { color:#8a5d00; border-color:#ecd6a3; background:#fdf7e8; }
+  .chip.on { color:var(--acc); border-color:#c9d5f3; background:var(--acc-soft); }
+  .menu { padding:4px 10px; border-radius:6px; }
+  .menu.load { border:1px solid #bfe3cd; background:#f0f9f3; color:#23794a; }
+  .body { display:grid; grid-template-columns:minmax(0,1fr); min-height:0; }
+  .frame.with-panel .body { grid-template-columns:minmax(0,1fr) 380px; }
+  .diagram { padding:4px 8px; min-height:0; }
+
+  .panel { border-left:1px solid var(--line); background:#fff; padding:16px 18px; overflow:auto; font-size:13.5px; }
+  .ph { display:flex; align-items:center; margin-bottom:10px; }
+  .pt { font-size:18px; font-weight:650; }
+  .ph .x { margin-left:auto; color:var(--muted); font-size:16px; }
+  .state { display:flex; align-items:center; gap:6px; font-weight:600; margin-bottom:12px; }
+  .state.ok { color:#23794a; }
+  .dot { width:9px; height:9px; border-radius:50%; background:currentColor; display:inline-block; }
+  .meter { height:8px; background:#eef0f3; border-radius:4px; overflow:hidden; margin:4px 0 12px; }
+  .meter i { display:block; height:100%; background:var(--acc); }
+  .panel p { margin:0 0 10px; }
+  .btn { display:inline-block; font:inherit; font-size:13px; border:1px solid var(--line); background:#fff; border-radius:7px; padding:5px 12px; margin:2px 0; }
+  .btn.main { border-color:#c9d5f3; background:var(--acc-soft); color:var(--acc); font-weight:600; }
+  .btn.danger { color:var(--bad); border-color:#f0c4c4; }
+  .link { color:var(--acc); font-size:13px; display:block; margin:8px 0; }
+  .sect { font-size:11px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:14px 0 6px; padding-top:10px; border-top:1px solid var(--line); }
+  .back { color:var(--acc); font-size:12.5px; margin-bottom:8px; display:block; }
+  .q { display:inline-grid; place-items:center; width:15px; height:15px; border-radius:50%; border:1px solid #c9d5f3; color:var(--acc); font-size:10px; font-weight:700; margin-left:3px; vertical-align:1px; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:3px 12px; font-size:13px; }
+  .kv span:nth-child(odd) { color:var(--muted); }
+  .feed { list-style:none; margin:0; padding:0; font-size:12.5px; }
+  .feed li { padding:2px 0; }
+  time { font-variant-numeric:tabular-nums; color:var(--muted); margin-right:6px; font-size:12px; }
+
+  .where { max-width:1200px; margin:0 auto; background:#fff; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .where table { border-collapse:collapse; width:100%; font-size:13px; }
+  .where th, .where td { text-align:left; padding:7px 12px; border-bottom:1px solid #f0f1f4; vertical-align:top; }
+  .where th { color:var(--muted); font-size:11.5px; text-transform:uppercase; letter-spacing:.05em; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <path id="star" d="M0,-5 L1.29,-1.78 L4.76,-1.55 L2.09,0.68 L2.94,4.05 L0,2.2 L-2.94,4.05 L-2.09,0.68 L-4.76,-1.55 L-1.29,-1.78 Z"/>
+    <marker id="a-dr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L9,5 L0,9 z" fill="#c9a06a"/></marker>
+    <g id="users" fill="#9aa3b5">
+      <circle cx="-26" cy="-14" r="8"/><path d="M-40,14 Q-26,-8 -12,14 Z"/>
+      <circle cx="0" cy="-20" r="9"/><path d="M-16,14 Q0,-12 16,14 Z"/>
+      <circle cx="26" cy="-14" r="8"/><path d="M12,14 Q26,-8 40,14 Z"/>
+    </g>
+  </defs>
+</svg>
+
+<div class="wrap">
+  <div class="intro">
+    <h1>La pantalla, de lo simple a lo complejo</h1>
+    <div class="principles">
+      <div class="pr"><b>1 · El diagrama es la pantalla</b>Todo lo demás está cerrado hasta que lo pedís.</div>
+      <div class="pr"><b>2 · Al entrar, nada elegido</b>Ves las regiones, sus nodos y cómo anda cada uno.</div>
+      <div class="pr"><b>3 · Un clic, un paso más</b>Cada clic abre una sola cosa. <kbd>Esc</kbd> vuelve un paso.</div>
+      <div class="pr"><b>4 · Primero palabras comunes</b>"Funcionando", "copia al día". El término técnico aparece al profundizar, con su <span class="q">?</span>.</div>
+      <div class="pr"><b>5 · Lo que pasa, se ve donde pasa</b>El nodo cambia y lo dice él mismo, no un panel aparte.</div>
+    </div>
+  </div>
+
+  <!-- ================= 1 ================= -->
+  <h2>1 · Al entrar</h2>
+  <p class="say">Dos regiones, sus nodos y una frase de estado por región. Los pedidos entran a la principal; contingencia recibe la copia. Nada más.</p>
+  <div class="frame">
+    <div class="top">
+      <span class="brand">Levantar Vuelo · lab</span><span class="chip ok">● kind</span><span class="sp"></span>
+      <span class="menu">Vuelos 3</span><span class="menu load">▶ Carga 40/s</span><span class="menu">⚡ Fallas</span><span class="menu">🧪 Experimentos</span><span class="menu">⏸</span><span class="menu">?</span>
+    </div>
+    <div class="body"><div class="diagram">
+      <svg viewBox="0 0 1200 554">
+        <use href="#users" transform="translate(96,262)"/>
+        <text x="96" y="302" text-anchor="middle" font-size="12.5" fill="#6b7280">Usuarios</text>
+        <path d="M146,268 L208,268" stroke="#2f9e5b" stroke-opacity=".22" stroke-width="12" stroke-linecap="round"/>
+        <path d="M206,258 L218,268 L206,278 Z" fill="#2f9e5b" fill-opacity=".5"/>
+        <circle r="3.5" fill="#2f9e5b"><animateMotion dur="1.2s" repeatCount="indefinite" path="M146,268 L210,268"/></circle>
+        <circle r="3.5" fill="#2f9e5b"><animateMotion dur="1.2s" begin="-0.6s" repeatCount="indefinite" path="M146,268 L210,268"/></circle>
+        <text x="180" y="246" text-anchor="middle" font-size="12.5" fill="#1f2430">40 pedidos/s</text>
+
+        <rect x="222" y="40" width="600" height="470" rx="16" fill="#f1f5fb" stroke="#b6c3d8" stroke-dasharray="6 4"/>
+        <text x="246" y="72" font-size="12" fill="#6a7896" letter-spacing=".07em">REGIÓN PRINCIPAL</text>
+        <circle cx="252" cy="95" r="5" fill="#2f9e5b"/><text x="264" y="100" font-size="15" fill="#1f2430">Funcionando · atiende todos los pedidos</text>
+
+        <g text-anchor="middle">
+          <circle cx="362" cy="290" r="64" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="362" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 1.2</text><text x="362" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="362" y="380" font-size="12" fill="#6b7280">14 pedidos/s</text>
+          <circle cx="522" cy="290" r="64" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="522" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 2.2</text><text x="522" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="522" y="380" font-size="12" fill="#6b7280">12 pedidos/s</text>
+          <circle cx="682" cy="290" r="64" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="682" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 3.2</text><text x="682" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="682" y="380" font-size="12" fill="#6b7280">14 pedidos/s</text>
+        </g>
+
+        <line x1="826" y1="290" x2="894" y2="290" stroke="#c9a06a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a-dr)"/>
+        <text x="860" y="276" text-anchor="middle" font-size="11.5" fill="#6b7280">copia</text>
+        <text x="860" y="312" text-anchor="middle" font-size="11.5" fill="#23794a">al día</text>
+
+        <rect x="902" y="40" width="270" height="470" rx="16" fill="#faf4ea" stroke="#d8b07a" stroke-dasharray="6 4"/>
+        <text x="926" y="72" font-size="12" fill="#9a7440" letter-spacing=".07em">CONTINGENCIA</text>
+        <circle cx="932" cy="95" r="5" fill="#9aa0a6"/><text x="944" y="100" font-size="15" fill="#1f2430">En espera</text>
+        <text x="926" y="120" font-size="12.5" fill="#6b7280">tiene la copia, no atiende</text>
+        <g text-anchor="middle">
+          <circle cx="1037" cy="290" r="64" fill="#fbf7f0" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="1037" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 4.2</text><text x="1037" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="1037" y="380" font-size="12" fill="#6b7280">no atiende pedidos</text>
+        </g>
+
+        <text x="246" y="494" font-size="12" fill="#8a909a">☐ Ver máquinas (Kubernetes)</text>
+        <text x="1172" y="540" text-anchor="end" font-size="12" font-style="italic" fill="#9aa0a6">Clic en una región, un nodo o en Vuelos para ver más  (este aviso sale solo la primera vez)</text>
+      </svg>
+    </div></div>
+  </div>
+
+  <!-- ================= 2 ================= -->
+  <h2>2 · Elegís un vuelo (desde "Vuelos" o desde un nodo)</h2>
+  <p class="say">El diagrama marca dónde vive ese vuelo. Al costado, un resumen corto en palabras comunes. Lo técnico queda guardado detrás de "Ver detalle".</p>
+  <div class="frame with-panel">
+    <div class="top">
+      <span class="brand">Levantar Vuelo · lab</span><span class="chip ok">● kind</span><span class="sp"></span>
+      <span class="menu chip on">Vuelo AR1 ✕</span><span class="menu load">▶ Carga 40/s</span><span class="menu">⚡ Fallas</span><span class="menu">🧪 Experimentos</span><span class="menu">⏸</span><span class="menu">?</span>
+    </div>
+    <div class="body">
+      <div class="diagram">
+        <svg viewBox="0 0 820 554">
+          <use href="#users" transform="translate(54,262) scale(.8)"/>
+          <text x="54" y="300" text-anchor="middle" font-size="12" fill="#6b7280">Usuarios</text>
+          <path d="M94,268 L120,268" stroke="#2f9e5b" stroke-opacity=".22" stroke-width="10" stroke-linecap="round"/>
+          <text x="107" y="248" text-anchor="middle" font-size="11.5" fill="#1f2430">40/s</text>
+
+          <rect x="128" y="40" width="444" height="470" rx="16" fill="#f1f5fb" stroke="#b6c3d8" stroke-dasharray="6 4"/>
+          <text x="150" y="72" font-size="12" fill="#6a7896" letter-spacing=".07em">REGIÓN PRINCIPAL</text>
+          <circle cx="156" cy="95" r="5" fill="#2f9e5b"/><text x="168" y="100" font-size="14.5" fill="#1f2430">Funcionando</text>
+
+          <rect x="612" y="40" width="196" height="470" rx="16" fill="#faf4ea" stroke="#d8b07a" stroke-dasharray="6 4"/>
+          <text x="632" y="72" font-size="12" fill="#9a7440" letter-spacing=".07em">CONTINGENCIA</text>
+          <circle cx="638" cy="95" r="5" fill="#9aa0a6"/><text x="650" y="100" font-size="14.5" fill="#1f2430">En espera</text>
+          <line x1="576" y1="300" x2="606" y2="300" stroke="#c9a06a" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a-dr)"/>
+
+          <g text-anchor="middle">
+            <circle cx="222" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+            <text x="222" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 1.2</text><text x="222" y="326" font-size="11.5" fill="#23794a">funcionando</text>
+            <circle cx="352" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+            <text x="352" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 2.2</text><text x="352" y="326" font-size="11.5" fill="#23794a">funcionando</text>
+            <circle cx="482" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+            <text x="482" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 3.2</text><text x="482" y="326" font-size="11.5" fill="#23794a">funcionando</text>
+            <circle cx="710" cy="300" r="56" fill="#fbf7f0" stroke="#2f9e5b" stroke-width="3"/>
+            <text x="710" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 4.2</text><text x="710" y="326" font-size="11.5" fill="#23794a">funcionando</text>
+          </g>
+
+          <line x1="352" y1="274" x2="222" y2="274" stroke="#2b62d9" stroke-width="2.4"/>
+          <line x1="352" y1="274" x2="482" y2="274" stroke="#2b62d9" stroke-width="2.4"/>
+          <path d="M352,274 Q531,170 710,274" fill="none" stroke="#2b62d9" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>
+          <circle cx="222" cy="274" r="8" fill="#2b62d9"/><circle cx="482" cy="274" r="8" fill="#2b62d9"/>
+          <circle cx="352" cy="274" r="12" fill="#2b62d9"/><use href="#star" transform="translate(352,274.4) scale(1.45)" fill="#fff"/>
+          <circle cx="710" cy="274" r="8" fill="#fff" stroke="#2b62d9" stroke-width="2.2" stroke-dasharray="3 2.4"/>
+
+          <g text-anchor="middle" font-size="12.5" fill="#2b62d9">
+            <text x="222" y="384">copia</text>
+            <text x="352" y="384" font-weight="600">★ líder: decide</text>
+            <text x="482" y="384">copia</text>
+            <text x="710" y="384">copia de respaldo</text>
+          </g>
+        </svg>
+      </div>
+      <div class="panel">
+        <div class="ph"><span class="pt">Vuelo AR1</span><span class="x">✕</span></div>
+        <div class="state ok"><span class="dot"></span>Vendiendo con normalidad</div>
+        <div>Asientos vendidos: <b>87</b> de 100</div>
+        <div class="meter"><i style="width:87%"></i></div>
+        <p>Lo guardan <b>3 nodos</b> de la región principal. El <b>nodo 2.2</b> es el líder: decide el orden de las ventas.</p>
+        <p>Contingencia tiene una copia <b style="color:#23794a">al día</b>.</p>
+        <span class="btn main">Ver detalle técnico ▸</span>
+        <span class="link">? ¿Cómo se guarda un vuelo en varios nodos?</span>
+        <div class="sect">Probar</div>
+        <span class="btn danger">⚡ Matar al líder</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 3 ================= -->
+  <h2>3 · Pedís el detalle</h2>
+  <p class="say">Recién acá aparecen los términos de Raft, cada uno con su <span class="q">?</span>. Un clic en <span class="q">?</span> cambia el panel por la explicación, con "‹ volver".</p>
+  <div class="frame with-panel">
+    <div class="top">
+      <span class="brand">Levantar Vuelo · lab</span><span class="chip ok">● kind</span><span class="sp"></span>
+      <span class="menu chip on">Vuelo AR1 ✕</span><span class="menu load">▶ Carga 40/s</span><span class="menu">⚡ Fallas</span><span class="menu">🧪 Experimentos</span><span class="menu">⏸</span><span class="menu">?</span>
+    </div>
+    <div class="body">
+      <div class="diagram">
+        <svg viewBox="0 0 820 554">
+          <rect x="128" y="40" width="444" height="470" rx="16" fill="#f1f5fb" stroke="#b6c3d8" stroke-dasharray="6 4"/>
+          <text x="150" y="72" font-size="12" fill="#6a7896" letter-spacing=".07em">REGIÓN PRINCIPAL</text>
+          <circle cx="156" cy="95" r="5" fill="#2f9e5b"/><text x="168" y="100" font-size="14.5" fill="#1f2430">Funcionando</text>
+          <rect x="612" y="40" width="196" height="470" rx="16" fill="#faf4ea" stroke="#d8b07a" stroke-dasharray="6 4"/>
+          <text x="632" y="72" font-size="12" fill="#9a7440" letter-spacing=".07em">CONTINGENCIA</text>
+          <circle cx="638" cy="95" r="5" fill="#9aa0a6"/><text x="650" y="100" font-size="14.5" fill="#1f2430">En espera</text>
+          <use href="#users" transform="translate(54,262) scale(.8)"/>
+          <path d="M94,268 L120,268" stroke="#2f9e5b" stroke-opacity=".22" stroke-width="10" stroke-linecap="round"/>
+          <line x1="576" y1="300" x2="606" y2="300" stroke="#c9a06a" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a-dr)"/>
+          <g text-anchor="middle">
+            <circle cx="222" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/><text x="222" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 1.2</text>
+            <circle cx="352" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/><text x="352" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 2.2</text>
+            <circle cx="482" cy="300" r="56" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/><text x="482" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 3.2</text>
+            <circle cx="710" cy="300" r="56" fill="#fbf7f0" stroke="#2f9e5b" stroke-width="3"/><text x="710" y="308" font-size="14.5" font-weight="600" fill="#1f2430">nodo 4.2</text>
+          </g>
+          <line x1="352" y1="274" x2="222" y2="274" stroke="#2b62d9" stroke-width="2.4"/>
+          <line x1="352" y1="274" x2="482" y2="274" stroke="#2b62d9" stroke-width="2.4"/>
+          <path d="M352,274 Q531,170 710,274" fill="none" stroke="#2b62d9" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>
+          <circle cx="222" cy="274" r="8" fill="#2b62d9"/><circle cx="482" cy="274" r="8" fill="#2b62d9"/>
+          <circle cx="352" cy="274" r="12" fill="#2b62d9"/><use href="#star" transform="translate(352,274.4) scale(1.45)" fill="#fff"/>
+          <circle cx="710" cy="274" r="8" fill="#fff" stroke="#2b62d9" stroke-width="2.2" stroke-dasharray="3 2.4"/>
+          <g text-anchor="middle" font-size="12" fill="#2b62d9">
+            <text x="222" y="384">seguidor · 893</text><text x="352" y="384" font-weight="600">líder · 893</text>
+            <text x="482" y="384">seguidor · 891</text><text x="710" y="384">sin voto · 890</text>
+          </g>
+        </svg>
+      </div>
+      <div class="panel">
+        <div class="ph"><span class="pt">Vuelo AR1</span><span class="x">✕</span></div>
+        <span class="back">‹ Volver al resumen</span>
+        <div class="sect" style="border-top:0; padding-top:0; margin-top:0">Grupo Raft<span class="q">?</span></div>
+        <div class="kv">
+          <span>Líder<span class="q">?</span></span><span>nodo 2.2, hace 6 min</span>
+          <span>Término<span class="q">?</span></span><span>4</span>
+          <span>Quórum<span class="q">?</span></span><span>3 de 3 votantes vivos · hacen falta 2</span>
+        </div>
+        <div class="sect">Log de cada miembro<span class="q">?</span></div>
+        <svg viewBox="0 0 344 92">
+          <g font-size="11.5" fill="#1f2430"><text x="0" y="13">nodo 2.2 ★</text><text x="0" y="35">nodo 1.2</text><text x="0" y="57">nodo 3.2</text><text x="0" y="79">nodo 4.2 ◌</text></g>
+          <rect x="84" y="4" width="200" height="11" rx="3" fill="#2b62d9"/><rect x="84" y="26" width="200" height="11" rx="3" fill="#2b62d9"/>
+          <rect x="84" y="48" width="196" height="11" rx="3" fill="#2b62d9"/><rect x="84" y="70" width="194" height="11" rx="3" fill="#e3ebfc" stroke="#c98500"/>
+          <line x1="284" y1="0" x2="284" y2="86" stroke="#1f2430" stroke-dasharray="3 2"/>
+          <g font-size="10.5" fill="#6b7280"><text x="292" y="13">893</text><text x="292" y="35">893</text><text x="292" y="57">891</text><text x="292" y="79">890 · −3</text></g>
+        </svg>
+        <div style="font-size:12px; color:var(--muted)">La línea es el <b>commit</b><span class="q">?</span>: lo que está a su izquierda ya no se pierde.</div>
+        <div class="sect">Últimos eventos de AR1</div>
+        <ul class="feed">
+          <li><time>12:02:58</time>nodo 2.2 pasó a ser líder (término 4)</li>
+          <li><time>12:02:57</time>contingencia agregada como copia sin voto</li>
+          <li><time>11:58:10</time>vuelo creado</li>
+        </ul>
+        <span class="link">{ } Ver los datos crudos</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 4 ================= -->
+  <h2>4 · Cuando algo falla</h2>
+  <p class="say">El nodo cambia y lo cuenta él mismo, en un globo que se va solo. La frase de la región se actualiza. "¿Por qué?" lleva a la explicación; nada más se abre.</p>
+  <div class="frame">
+    <div class="top">
+      <span class="brand">Levantar Vuelo · lab</span><span class="chip ok">● kind</span><span class="sp"></span>
+      <span class="menu chip warn">Vuelos 3 · 1 eligiendo líder</span><span class="menu load">▶ Carga 40/s</span><span class="menu">⚡ Fallas</span><span class="menu">🧪 Experimentos</span><span class="menu">⏸</span><span class="menu">?</span>
+    </div>
+    <div class="body"><div class="diagram">
+      <svg viewBox="0 0 1200 554">
+        <use href="#users" transform="translate(96,262)"/>
+        <text x="96" y="302" text-anchor="middle" font-size="12.5" fill="#6b7280">Usuarios</text>
+        <path d="M146,268 L208,268" stroke="#2f9e5b" stroke-opacity=".22" stroke-width="12" stroke-linecap="round"/>
+        <path d="M206,258 L218,268 L206,278 Z" fill="#2f9e5b" fill-opacity=".5"/>
+        <circle r="3.5" fill="#2f9e5b"><animateMotion dur="1.2s" repeatCount="indefinite" path="M146,268 L210,268"/></circle>
+        <text x="180" y="236" text-anchor="middle" font-size="12.5" fill="#1f2430">38 pedidos/s</text>
+        <text x="180" y="252" text-anchor="middle" font-size="12" fill="#a347d1">2 sin respuesta</text>
+
+        <rect x="222" y="40" width="600" height="470" rx="16" fill="#f1f5fb" stroke="#b6c3d8" stroke-dasharray="6 4"/>
+        <text x="246" y="72" font-size="12" fill="#6a7896" letter-spacing=".07em">REGIÓN PRINCIPAL</text>
+        <circle cx="252" cy="95" r="5" fill="#c98500"/><text x="264" y="100" font-size="15" fill="#1f2430">Funcionando con 2 de 3 nodos</text>
+        <text x="264" y="119" font-size="12.5" fill="#6b7280">Kubernetes está levantando un reemplazo</text>
+
+        <g text-anchor="middle">
+          <circle cx="362" cy="290" r="64" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="362" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 1.2</text><text x="362" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="362" y="380" font-size="12" fill="#6b7280">20 pedidos/s</text>
+          <circle cx="522" cy="290" r="64" fill="#f4f4f5" stroke="#d64545" stroke-width="3" stroke-dasharray="7 5"/>
+          <text x="522" y="288" font-size="16" font-weight="600" fill="#9aa0a6">nodo 2.2</text><text x="522" y="310" font-size="12.5" fill="#d64545">caído hace 3 s</text>
+          <circle class="spin" cx="522" cy="450" r="40" fill="#f3f6fb" stroke="#8fa7cf" stroke-width="2" stroke-dasharray="6 5"/>
+          <text x="522" y="449" font-size="13" font-weight="600" fill="#46546e">nodo 2.7</text><text x="522" y="465" font-size="11" fill="#6a7896">arrancando</text>
+          <circle cx="682" cy="290" r="64" fill="#f7f9fc" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="682" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 3.2</text><text x="682" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="682" y="380" font-size="12" fill="#6b7280">18 pedidos/s</text>
+        </g>
+
+        <rect x="356" y="136" width="300" height="78" rx="10" fill="#1f2430"/>
+        <path d="M512,213 L532,213 L522,224 Z" fill="#1f2430"/>
+        <text x="372" y="160" font-size="13.5" font-weight="600" fill="#fff">El nodo 2.2 dejó de responder.</text>
+        <text x="372" y="180" font-size="12.5" fill="#d6dae2">Los vuelos que él lideraba eligen otro líder.</text>
+        <text x="372" y="201" font-size="12.5" fill="#9cc0ff">¿Por qué pasa esto? ▸</text>
+        <text x="642" y="156" font-size="12" fill="#8b93a3" text-anchor="end">✕</text>
+
+        <line x1="826" y1="290" x2="894" y2="290" stroke="#c9a06a" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#a-dr)"/>
+        <text x="860" y="276" text-anchor="middle" font-size="11.5" fill="#6b7280">copia</text>
+        <text x="860" y="312" text-anchor="middle" font-size="11.5" fill="#23794a">al día</text>
+        <rect x="902" y="40" width="270" height="470" rx="16" fill="#faf4ea" stroke="#d8b07a" stroke-dasharray="6 4"/>
+        <text x="926" y="72" font-size="12" fill="#9a7440" letter-spacing=".07em">CONTINGENCIA</text>
+        <circle cx="932" cy="95" r="5" fill="#9aa0a6"/><text x="944" y="100" font-size="15" fill="#1f2430">En espera</text>
+        <text x="926" y="120" font-size="12.5" fill="#6b7280">tiene la copia, no atiende</text>
+        <g text-anchor="middle">
+          <circle cx="1037" cy="290" r="64" fill="#fbf7f0" stroke="#2f9e5b" stroke-width="3"/>
+          <text x="1037" y="288" font-size="16" font-weight="600" fill="#1f2430">nodo 4.2</text><text x="1037" y="310" font-size="12.5" fill="#23794a">funcionando</text>
+          <text x="1037" y="380" font-size="12" fill="#6b7280">no atiende pedidos</text>
+        </g>
+      </svg>
+    </div></div>
+  </div>
+
+  <!-- ================= dónde quedó ================= -->
+  <h2>Dónde quedó cada cosa de la versión anterior</h2>
+  <div class="where">
+    <table>
+      <tr><th>Antes, siempre a la vista</th><th>Ahora, se abre cuando…</th></tr>
+      <tr><td>Fichas de "primer vistazo"</td><td>Las reemplaza la frase de estado de cada región, dentro del diagrama.</td></tr>
+      <tr><td>Matriz vuelos × nodos</td><td>Abrís <b>Vuelos</b>: primero una lista simple (nombre y estado); "ver como tabla" muestra la matriz.</td></tr>
+      <tr><td>Vuelo en foco automático</td><td>No hay. Elegís uno desde <b>Vuelos</b> o desde la ficha de un nodo.</td></tr>
+      <tr><td>Subtítulos permanentes</td><td>Un globo junto al elemento cuando pasa algo; se va solo a los pocos segundos.</td></tr>
+      <tr><td>Eventos</td><td>Los de cada elemento, en su detalle. Todos juntos, en el historial (<b>⏸</b>).</td></tr>
+      <tr><td>Línea de tiempo</td><td>Aparece abajo al pausar (<b>⏸</b>). En vivo no ocupa lugar.</td></tr>
+      <tr><td>Máquinas de Kubernetes, capas</td><td>"Ver máquinas" en el diagrama, o en la ficha de un nodo ("corre en worker 2"). Un enlace cortado se dibuja siempre.</td></tr>
+      <tr><td>"Qué debería pasar ahora ✎"</td><td>Detrás de "¿Por qué pasa esto?" en el globo.</td></tr>
+      <tr><td>Glosario y conceptos</td><td><b>?</b> en la barra abre el glosario; cada <span class="q">?</span> abre su concepto.</td></tr>
+    </table>
+  </div>
+</div>
+</body>
+</html>

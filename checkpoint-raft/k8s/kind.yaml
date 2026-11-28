@@ -1,0 +1,66 @@
+# Cluster de Kubernetes local con kind ("Kubernetes IN Docker"): cada nodo
+# del cluster es un contenedor de Docker que hace de máquina.
+#
+# Este archivo NO es un manifiesto de Kubernetes: es la configuración de kind,
+# o sea cuántas "máquinas" tiene el cluster. Lo que corre adentro está en k8s/app/.
+#
+#   Crear:  kind create cluster --config k8s/kind.yaml   (lo hace k8s/up.sh)
+#   Borrar: kind delete cluster --name levantar-vuelo-raft   (lo hace k8s/down.sh)
+#
+# Se llama distinto que el cluster de checkpoint-kubernetes ("levantar-vuelo")
+# y publica otros puertos, así los dos pueden existir a la vez. Correr los dos
+# juntos consume bastante memoria: si no lo usás, borrá el otro.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: levantar-vuelo-raft
+
+# Docker Desktop sobre WSL2 usa cgroup v1 (cómo el kernel de Linux reparte
+# CPU y memoria entre procesos), y desde Kubernetes 1.35 el kubelet (el agente
+# de cada nodo) se niega a arrancar con cgroup v1: el cluster no llega a
+# levantar. Con esto acepta igual. Lo de fondo sería pasar WSL a cgroup v2
+# (ver docs/kubernetes.md, "Si algo falla").
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+
+nodes:
+  # El nodo de control corre el "cerebro" de Kubernetes: la API que usa
+  # kubectl, la base de datos del cluster (etcd) y el scheduler, que decide en
+  # qué nodo va cada pod. Nuestros pods no corren acá.
+  - role: control-plane
+    # Los Services HTTP son de tipo NodePort: escuchan en un puerto de cada
+    # nodo. Pero los nodos son contenedores y desde Windows no se ven: estos
+    # mapeos publican los puertos del nodo de control en localhost.
+    #   localhost:4180 → región principal    (k8s/app/3-service-http.yaml)
+    #   localhost:4181 → sitio de contingencia (k8s/app/6-contingencia.yaml)
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 4180
+        listenAddress: "127.0.0.1"
+      - containerPort: 30081
+        hostPort: 4181
+        listenAddress: "127.0.0.1"
+
+  # Tres workers para la región principal: uno por pod de levantar-vuelo, así
+  # la caída de una máquina se lleva un solo miembro de cada vuelo. Son como 3
+  # zonas de disponibilidad de una misma región.
+  #
+  # La etiqueta "sitio" es nuestra: los Deployments la usan para elegir en qué
+  # máquinas va cada pod (nodeSelector).
+  - role: worker
+    labels:
+      sitio: principal
+  - role: worker
+    labels:
+      sitio: principal
+  - role: worker
+    labels:
+      sitio: principal
+
+  # El sitio de contingencia, "en otro país": una máquina aparte para su pod.
+  # El script k8s/contingencia.sh le corta la red a esta máquina para simular
+  # que se cayó el enlace entre países.
+  - role: worker
+    labels:
+      sitio: contingencia
