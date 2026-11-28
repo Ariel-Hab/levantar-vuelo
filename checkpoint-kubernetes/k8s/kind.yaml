@@ -1,0 +1,42 @@
+# Cluster de Kubernetes local con kind ("Kubernetes IN Docker"): cada nodo
+# del cluster es un contenedor de Docker que hace de máquina.
+#
+# Este archivo NO es un manifiesto de Kubernetes: es la configuración de kind,
+# o sea cuántas "máquinas" tiene el cluster. Lo que corre adentro está en k8s/app/.
+#
+#   Crear:  kind create cluster --config k8s/kind.yaml   (lo hace k8s/up.sh)
+#   Borrar: kind delete cluster --name levantar-vuelo    (lo hace k8s/down.sh)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: levantar-vuelo
+
+# Docker Desktop sobre WSL2 usa cgroup v1 (cómo el kernel de Linux reparte
+# CPU y memoria entre procesos), y desde Kubernetes 1.35 el kubelet (el agente
+# de cada nodo) se niega a arrancar con cgroup v1: el cluster no llega a
+# levantar. Con esto acepta igual. Lo de fondo sería pasar WSL a cgroup v2
+# (ver docs/kubernetes.md, "Si algo falla").
+kubeadmConfigPatches:
+  - |
+    kind: KubeletConfiguration
+    failCgroupV1: false
+
+nodes:
+  # El nodo de control corre el "cerebro" de Kubernetes: la API que usa
+  # kubectl, la base de datos del cluster (etcd) y el scheduler, que decide en
+  # qué nodo va cada pod. Nuestros pods no corren acá.
+  - role: control-plane
+    # El Service HTTP (k8s/app/3-service-http.yaml) es de tipo NodePort:
+    # escucha en el puerto 30080 de cada nodo. Pero los nodos son contenedores
+    # y desde Windows no se ven: este mapeo publica el 30080 del nodo de
+    # control en localhost:4080. Desde ahí Kubernetes lo manda a algún pod.
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 4080
+        listenAddress: "127.0.0.1"
+
+  # Tres workers, las "máquinas" donde corren los pods. Uno por pod de
+  # levantar-vuelo: así la caída de una máquina se lleva un solo nodo de
+  # Erlang y una sola copia de cada vuelo, como en un cluster de verdad.
+  - role: worker
+  - role: worker
+  - role: worker

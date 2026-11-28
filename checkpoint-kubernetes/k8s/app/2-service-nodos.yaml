@@ -1,0 +1,31 @@
+# Service "headless" (clusterIP: None): no reparte tráfico, solo le da un
+# nombre DNS al grupo de pods. Preguntarle al DNS del cluster por
+#
+#   levantar-vuelo-nodos.default.svc.cluster.local
+#   └──── Service ─────┘ └ ns ──┘ └─── fijo ────┘     (ns = namespace)
+#
+# devuelve la IP de cada pod. Es lo que hacía el DNS de Docker con "app" en
+# docker compose: libcluster (DNSPoll) pregunta cada 2 s y se conecta a las IPs
+# que no conocía (ver config/runtime.exs).
+apiVersion: v1
+kind: Service
+metadata:
+  name: levantar-vuelo-nodos
+spec:
+  clusterIP: None
+
+  # Qué pods entran: los que tienen esta etiqueta (la pone el Deployment)
+  selector:
+    app: levantar-vuelo
+
+  # Por defecto el DNS solo devuelve los pods listos (los que pasan el
+  # readinessProbe). Pero acá un pod está listo recién cuando se unió al
+  # cluster, y para unirse los demás lo tienen que encontrar en este DNS: sin
+  # esta línea ningún pod se pondría listo nunca.
+  publishNotReadyAddresses: true
+
+  ports:
+    # epmd: el "directorio" de nodos de Erlang que corre en cada pod. Los pods
+    # se hablan directo por IP, así que esto es informativo.
+    - name: epmd
+      port: 4369
